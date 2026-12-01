@@ -54,13 +54,15 @@ private fun LifeOsApp() {
     val context = LocalContext.current
     val prefs = remember { context.getSharedPreferences("life_os", 0) }
     var tasks by remember { mutableStateOf(readTasks(prefs.getString("tasks", "[]") ?: "[]")) }
+    val todayKey = remember { SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date()) }
     var notes by remember { mutableStateOf(readNotes(prefs.getString("notes", "[]") ?: "[]")) }
-    var habits by remember { mutableStateOf(readHabits(prefs.getString("habits", "[]") ?: "[]")) }
+    var habits by remember { mutableStateOf(readHabits(prefs.getString("habits", "[]") ?: "[]").map { if(prefs.getString("habits_date","") == todayKey) it else it.copy(completed=false) }) }
     var habitDialog by remember { mutableStateOf(false) }
     var page by remember { mutableStateOf("בית") }
     var taskDialog by remember { mutableStateOf(false) }
     var noteDialog by remember { mutableStateOf(false) }
     var editingNote by remember { mutableStateOf<NoteItem?>(null) }
+    var editingTask by remember { mutableStateOf<TaskItem?>(null) }
     var song by remember { mutableStateOf("עדיין לא נבחר שיר") }
     var status by remember { mutableStateOf("בחר קובץ שמע מהמכשיר") }
     var playing by remember { mutableStateOf(false) }
@@ -70,7 +72,7 @@ private fun LifeOsApp() {
         tasks = list
         prefs.edit().putString("tasks", JSONArray().apply { list.forEach { put(JSONObject().put("id",it.id).put("title",it.title).put("done",it.done)) } }.toString()).apply()
     }
-    fun storeHabits(list: List<HabitItem>) { habits = list; prefs.edit().putString("habits", JSONArray().apply { list.forEach { put(JSONObject().put("id",it.id).put("title",it.title).put("completed",it.completed)) } }.toString()).apply() }
+    fun storeHabits(list: List<HabitItem>) { habits = list; prefs.edit().putString("habits_date",todayKey).putString("habits", JSONArray().apply { list.forEach { put(JSONObject().put("id",it.id).put("title",it.title).put("completed",it.completed)) } }.toString()).apply() }
     fun storeNotes(list: List<NoteItem>) {
         notes = list
         prefs.edit().putString("notes", JSONArray().apply { list.forEach { put(JSONObject().put("id",it.id).put("title",it.title).put("body",it.body)) } }.toString()).apply()
@@ -144,6 +146,7 @@ private fun LifeOsApp() {
         if(noteDialog) EntryDialog("פתק חדש","כותרת הפתק",true,{noteDialog=false}) { title,body -> storeNotes(notes+NoteItem(System.currentTimeMillis(),title,body));noteDialog=false }
         if(habitDialog) EntryDialog("הרגל חדש","לדוגמה: הליכה או לימוד",false,{habitDialog=false}) { title,_ -> storeHabits(habits+HabitItem(System.currentTimeMillis(),title));habitDialog=false }
         if(confirmImport) AlertDialog(onDismissRequest={confirmImport=false},title={Text("שחזור גיבוי")},text={Text("השחזור יחליף את המשימות, הפתקים וההרגלים הקיימים. להמשיך?")},confirmButton={TextButton(onClick={confirmImport=false;importBackup.launch(arrayOf("application/json"))}){Text("בחירת קובץ")}},dismissButton={TextButton(onClick={confirmImport=false}){Text("ביטול")}})
+        if(editingTask!=null) TaskEditDialog(editingTask!!,{editingTask=null}) { title -> val oldTask=editingTask!!;storeTasks(tasks.map{if(it.id==oldTask.id)oldTask.copy(title=title)else it});editingTask=null }
         if(editingNote!=null) NoteEditDialog(editingNote!!,{editingNote=null}) { title,body -> val oldNote=editingNote!!;storeNotes(notes.map{if(it.id==oldNote.id)oldNote.copy(title=title,body=body)else it});editingNote=null }
     }
 }
@@ -170,7 +173,7 @@ private fun LifeOsApp() {
 @Composable private fun Stat(title:String,value:String,modifier:Modifier=Modifier) { Column(modifier.background(Color.White,RoundedCornerShape(17.dp)).padding(15.dp)){Text("✦",color=OrangeDark,fontSize=19.sp);Text(value,fontSize=25.sp,fontWeight=FontWeight.Bold);Text(title,fontSize=11.sp,color=Muted)} }
 @Composable private fun Tile(title:String,sub:String,icon:String,modifier:Modifier=Modifier,onClick:()->Unit) { Column(modifier.background(Color.White,RoundedCornerShape(17.dp)).clickable(onClick=onClick).padding(15.dp),verticalArrangement=Arrangement.spacedBy(7.dp)){Text(icon,fontSize=23.sp,color=OrangeDark);Text(title,fontWeight=FontWeight.Bold,fontSize=14.sp);Text(sub,fontSize=11.sp,color=Muted)} }
 
-@Composable private fun TasksScreen(tasks:List<TaskItem>,add:()->Unit,toggle:(TaskItem)->Unit,delete:(TaskItem)->Unit) {
+@Composable private fun TasksScreen(tasks:List<TaskItem>,add:()->Unit,toggle:(TaskItem)->Unit,delete:(TaskItem)->Unit,edit:(TaskItem)->Unit) {
     var query by remember { mutableStateOf("") }
     var filter by remember { mutableStateOf("הכל") }
     val shown=tasks.filter { it.title.contains(query,true) && when(filter) { "פתוחות" -> !it.done; "הושלמו" -> it.done; else -> true } }.sortedBy { it.done }
@@ -188,7 +191,7 @@ private fun LifeOsApp() {
             items(shown,key={it.id}) { t ->
                 Row(Modifier.fillMaxWidth().background(Color.White,RoundedCornerShape(14.dp)).padding(10.dp),verticalAlignment=Alignment.CenterVertically) {
                     Checkbox(t.done,{toggle(t)},colors=CheckboxDefaults.colors(checkedColor=OrangeDark))
-                    Text(t.title,Modifier.weight(1f).padding(horizontal=7.dp),fontSize=14.sp)
+                    Text(t.title,Modifier.weight(1f).padding(horizontal=7.dp).clickable{edit(t)},fontSize=14.sp)
                     Text("×",Modifier.clickable{delete(t)}.padding(8.dp),fontSize=20.sp,color=Muted)
                 }
             }
@@ -218,6 +221,10 @@ private fun LifeOsApp() {
             }
         }
     }
+}
+@Composable private fun TaskEditDialog(task:TaskItem,onDismiss:()->Unit,onSave:(String)->Unit) {
+    var title by remember(task.id) { mutableStateOf(task.title) }
+    AlertDialog(onDismissRequest=onDismiss,title={Text("עריכת משימה",fontWeight=FontWeight.Bold)},text={OutlinedTextField(title,{title=it},label={Text("תיאור המשימה")},singleLine=true)},confirmButton={TextButton(onClick={if(title.isNotBlank())onSave(title.trim())},enabled=title.isNotBlank()){Text("שמירה")}},dismissButton={TextButton(onClick=onDismiss){Text("ביטול")}},containerColor=Color.White)
 }
 @Composable private fun NoteEditDialog(note:NoteItem,onDismiss:()->Unit,onSave:(String,String)->Unit) {
     var title by remember(note.id) { mutableStateOf(note.title) }
