@@ -40,6 +40,7 @@ private val Canvas = Color(0xFFFFF9F4)
 
 data class TaskItem(val id: Long, val title: String, val done: Boolean = false)
 data class NoteItem(val id: Long, val title: String, val body: String)
+data class HabitItem(val id: Long, val title: String, val completed: Boolean = false)
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -54,6 +55,8 @@ private fun LifeOsApp() {
     val prefs = remember { context.getSharedPreferences("life_os", 0) }
     var tasks by remember { mutableStateOf(readTasks(prefs.getString("tasks", "[]") ?: "[]")) }
     var notes by remember { mutableStateOf(readNotes(prefs.getString("notes", "[]") ?: "[]")) }
+    var habits by remember { mutableStateOf(readHabits(prefs.getString("habits", "[]") ?: "[]")) }
+    var habitDialog by remember { mutableStateOf(false) }
     var page by remember { mutableStateOf("בית") }
     var taskDialog by remember { mutableStateOf(false) }
     var noteDialog by remember { mutableStateOf(false) }
@@ -66,6 +69,7 @@ private fun LifeOsApp() {
         tasks = list
         prefs.edit().putString("tasks", JSONArray().apply { list.forEach { put(JSONObject().put("id",it.id).put("title",it.title).put("done",it.done)) } }.toString()).apply()
     }
+    fun storeHabits(list: List<HabitItem>) { habits = list; prefs.edit().putString("habits", JSONArray().apply { list.forEach { put(JSONObject().put("id",it.id).put("title",it.title).put("completed",it.completed)) } }.toString()).apply() }
     fun storeNotes(list: List<NoteItem>) {
         notes = list
         prefs.edit().putString("notes", JSONArray().apply { list.forEach { put(JSONObject().put("id",it.id).put("title",it.title).put("body",it.body)) } }.toString()).apply()
@@ -92,7 +96,7 @@ private fun LifeOsApp() {
         CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Rtl) {
             Scaffold(containerColor=Canvas, bottomBar={
                 NavigationBar(containerColor=Color.White) {
-                    listOf("בית" to "⌂","משימות" to "✓","פתקים" to "▤","יומן" to "▦","מוזיקה" to "♫").forEach { (label,icon) ->
+                    listOf("בית" to "⌂","משימות" to "✓","פתקים" to "▤","הרגלים" to "◉","עוד" to "•••").forEach { (label,icon) ->
                         NavigationBarItem(selected=page==label,onClick={page=label},icon={Text(icon,fontSize=21.sp)},label={Text(label,fontSize=10.sp)},colors=NavigationBarItemDefaults.colors(selectedIconColor=OrangeDark,selectedTextColor=OrangeDark,indicatorColor=Color(0xFFFFE8D7)))
                     }
                 }
@@ -100,9 +104,11 @@ private fun LifeOsApp() {
                 Column(Modifier.fillMaxSize().padding(pad)) {
                     Header(page)
                     when(page) {
-                        "בית" -> Home(tasks,notes,{page="משימות"},{page="פתקים"},{page="מוזיקה"},{taskDialog=true})
+                        "בית" -> Home(tasks,notes,{page="משימות"},{page="פתקים"},{page="הרגלים"},{page="עוד"},{taskDialog=true})
                         "משימות" -> TasksScreen(tasks,{taskDialog=true},{t->storeTasks(tasks.map{if(it.id==t.id)t.copy(done=!t.done)else it})},{t->storeTasks(tasks.filterNot{it.id==t.id})})
                         "פתקים" -> NotesScreen(notes,{noteDialog=true},{n->storeNotes(notes.filterNot{it.id==n.id})})
+                        "הרגלים" -> HabitsScreen(habits,{habitDialog=true},{h->storeHabits(habits.map{if(it.id==h.id)it.copy(completed=!it.completed)else it})},{h->storeHabits(habits.filterNot{it.id==h.id})})
+                        "עוד" -> MoreScreen({page="יומן"},{page="מוזיקה"})
                         "יומן" -> CalendarScreen(tasks)
                         else -> MusicScreen(song,status,playing,{picker.launch(arrayOf("audio/*"))},{
                             val p=player
@@ -114,6 +120,7 @@ private fun LifeOsApp() {
         }
         if(taskDialog) EntryDialog("משימה חדשה","מה צריך לעשות?",false,{taskDialog=false}) { title,_ -> storeTasks(tasks+TaskItem(System.currentTimeMillis(),title));taskDialog=false }
         if(noteDialog) EntryDialog("פתק חדש","כותרת הפתק",true,{noteDialog=false}) { title,body -> storeNotes(notes+NoteItem(System.currentTimeMillis(),title,body));noteDialog=false }
+        if(habitDialog) EntryDialog("הרגל חדש","לדוגמה: הליכה או לימוד",false,{habitDialog=false}) { title,_ -> storeHabits(habits+HabitItem(System.currentTimeMillis(),title));habitDialog=false }
     }
 }
 
@@ -124,12 +131,12 @@ private fun LifeOsApp() {
     }
 }
 
-@Composable private fun Home(tasks:List<TaskItem>,notes:List<NoteItem>,goTasks:()->Unit,goNotes:()->Unit,goMusic:()->Unit,add:()->Unit) {
+@Composable private fun Home(tasks:List<TaskItem>,notes:List<NoteItem>,goTasks:()->Unit,goNotes:()->Unit,goHabits:()->Unit,goMore:()->Unit,add:()->Unit) {
     LazyColumn(Modifier.fillMaxSize().padding(horizontal=16.dp),contentPadding=PaddingValues(top=18.dp,bottom=20.dp),verticalArrangement=Arrangement.spacedBy(13.dp)) {
         item { Column { Text(greeting(),fontSize=25.sp,fontWeight=FontWeight.Bold);Text("המרכז האישי שלך. הכל במקום אחד.",fontSize=13.sp,color=Muted) } }
         item { Row(horizontalArrangement=Arrangement.spacedBy(10.dp)) { Stat("משימות פתוחות",tasks.count{!it.done}.toString(),Modifier.weight(1f));Stat("פתקים",notes.size.toString(),Modifier.weight(1f)) } }
         item { Row(horizontalArrangement=Arrangement.spacedBy(10.dp)) { Tile("המשימות שלי","לנהל את היום","✓",Modifier.weight(1f),goTasks);Tile("הפתקים שלי","רעיונות ומחשבות","▤",Modifier.weight(1f),goNotes) } }
-        item { Tile("נגן מוזיקה","השירים מהמכשיר","♫",Modifier.fillMaxWidth(),goMusic) }
+        item { Row(horizontalArrangement=Arrangement.spacedBy(10.dp)) { Tile("מעקב הרגלים","צעדים קטנים","◉",Modifier.weight(1f),goHabits);Tile("כלים נוספים","יומן ונגן","⚙",Modifier.weight(1f),goMore) } }
         item { Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween,verticalAlignment=Alignment.CenterVertically) { Text("המשימות הבאות",fontSize=17.sp,fontWeight=FontWeight.Bold);TextButton(onClick=goTasks){Text("לכל המשימות")} } }
         if(tasks.none{!it.done}) item { Empty("אין משימות פתוחות","אפשר להוסיף משימה קטנה ולהתחיל.") }
         else items(tasks.filter{!it.done}.take(3),key={it.id}) { t -> Row(Modifier.fillMaxWidth().background(Color.White,RoundedCornerShape(14.dp)).padding(14.dp),verticalAlignment=Alignment.CenterVertically){Box(Modifier.size(8.dp).background(Orange,CircleShape));Spacer(Modifier.width(10.dp));Text(t.title,fontSize=14.sp,maxLines=1,overflow=TextOverflow.Ellipsis)} }
@@ -153,6 +160,12 @@ private fun LifeOsApp() {
         else LazyColumn(verticalArrangement=Arrangement.spacedBy(9.dp)){items(notes.reversed(),key={it.id}){n->Column(Modifier.fillMaxWidth().background(Color.White,RoundedCornerShape(15.dp)).padding(14.dp)){Row(verticalAlignment=Alignment.CenterVertically){Text(n.title,Modifier.weight(1f),fontWeight=FontWeight.Bold);Text("×",Modifier.clickable{delete(n)}.padding(5.dp),fontSize=20.sp,color=Muted)};if(n.body.isNotBlank())Text(n.body,color=Muted,fontSize=13.sp,modifier=Modifier.padding(top=6.dp))}}}
     }
 }
+@Composable private fun HabitsScreen(habits:List<HabitItem>,add:()->Unit,toggle:(HabitItem)->Unit,delete:(HabitItem)->Unit) {
+    val done=habits.count{it.completed}
+    Column(Modifier.fillMaxSize().padding(16.dp)) { Text("ההרגלים שלי",fontSize=22.sp,fontWeight=FontWeight.Bold); Text("התקדמות יומית: "+done+" מתוך "+habits.size,color=Muted,fontSize=12.sp); LinearProgressIndicator(progress={if(habits.isEmpty())0f else done.toFloat()/habits.size},Modifier.fillMaxWidth().padding(vertical=10.dp),color=OrangeDark); Button(onClick=add,Modifier.fillMaxWidth()){Text("+ הוסף הרגל")}; if(habits.isEmpty()) Empty("עוד אין הרגלים","הוסף הרגל קטן שתרצה לעקוב אחריו."); else LazyColumn(verticalArrangement=Arrangement.spacedBy(8.dp)){items(habits,key={it.id}){h->Row(Modifier.fillMaxWidth().background(Color.White,RoundedCornerShape(14.dp)).padding(10.dp),verticalAlignment=Alignment.CenterVertically){Checkbox(h.completed,{toggle(h)},colors=CheckboxDefaults.colors(checkedColor=OrangeDark));Text(h.title,Modifier.weight(1f));Text("×",Modifier.clickable{delete(h)}.padding(8.dp),color=Muted)}}} }
+}
+@Composable private fun MoreScreen(calendar:()->Unit,music:()->Unit){Column(Modifier.fillMaxSize().padding(18.dp),verticalArrangement=Arrangement.spacedBy(12.dp)){Text("כלים נוספים",fontSize=22.sp,fontWeight=FontWeight.Bold);Tile("יומן יומי","משימות היום","▦",Modifier.fillMaxWidth(),calendar);Tile("נגן מוזיקה","קובצי שמע מהמכשיר","♫",Modifier.fillMaxWidth(),music);Text("הנתונים נשמרים מקומית במכשיר.",fontSize=12.sp,color=Muted)}}
+
 @Composable private fun CalendarScreen(tasks:List<TaskItem>) {
     val date=remember{SimpleDateFormat("EEEE, d בMMMM",Locale("he","IL")).format(Date())}
     Column(Modifier.fillMaxSize().padding(18.dp),verticalArrangement=Arrangement.spacedBy(13.dp)) {
@@ -177,3 +190,4 @@ private fun LifeOsApp() {
 private fun greeting():String { val h=java.util.Calendar.getInstance().get(java.util.Calendar.HOUR_OF_DAY);return when(h){in 5..11->"בוקר טוב ☀️";in 12..16->"צהריים טובים";in 17..21->"ערב טוב";else->"לילה טוב 🌙"} }
 private fun readTasks(raw:String):List<TaskItem> = try { val a=JSONArray(raw);(0 until a.length()).map{val o=a.getJSONObject(it);TaskItem(o.getLong("id"),o.getString("title"),o.optBoolean("done"))} }catch(_:Exception){emptyList()}
 private fun readNotes(raw:String):List<NoteItem> = try { val a=JSONArray(raw);(0 until a.length()).map{val o=a.getJSONObject(it);NoteItem(o.getLong("id"),o.getString("title"),o.optString("body"))} }catch(_:Exception){emptyList()}
+private fun readHabits(raw:String):List<HabitItem> = try { val a=JSONArray(raw);(0 until a.length()).map{val o=a.getJSONObject(it);HabitItem(o.getLong("id"),o.getString("title"),o.optBoolean("completed"))} }catch(_:Exception){emptyList()}
