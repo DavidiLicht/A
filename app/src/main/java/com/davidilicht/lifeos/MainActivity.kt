@@ -60,6 +60,7 @@ private fun LifeOsApp() {
     var page by remember { mutableStateOf("בית") }
     var taskDialog by remember { mutableStateOf(false) }
     var noteDialog by remember { mutableStateOf(false) }
+    var editingNote by remember { mutableStateOf<NoteItem?>(null) }
     var song by remember { mutableStateOf("עדיין לא נבחר שיר") }
     var status by remember { mutableStateOf("בחר קובץ שמע מהמכשיר") }
     var playing by remember { mutableStateOf(false) }
@@ -106,7 +107,7 @@ private fun LifeOsApp() {
                     when(page) {
                         "בית" -> Home(tasks,notes,{page="משימות"},{page="פתקים"},{page="הרגלים"},{page="עוד"},{taskDialog=true})
                         "משימות" -> TasksScreen(tasks,{taskDialog=true},{t->storeTasks(tasks.map{if(it.id==t.id)t.copy(done=!t.done)else it})},{t->storeTasks(tasks.filterNot{it.id==t.id})})
-                        "פתקים" -> NotesScreen(notes,{noteDialog=true},{n->storeNotes(notes.filterNot{it.id==n.id})})
+                        "פתקים" -> NotesScreen(notes,{noteDialog=true},{n->storeNotes(notes.filterNot{it.id==n.id})},{n->editingNote=n})
                         "הרגלים" -> HabitsScreen(habits,{habitDialog=true},{h->storeHabits(habits.map{if(it.id==h.id)it.copy(completed=!it.completed)else it})},{h->storeHabits(habits.filterNot{it.id==h.id})})
                         "עוד" -> MoreScreen({page="יומן"},{page="מוזיקה"})
                         "יומן" -> CalendarScreen(tasks)
@@ -121,6 +122,7 @@ private fun LifeOsApp() {
         if(taskDialog) EntryDialog("משימה חדשה","מה צריך לעשות?",false,{taskDialog=false}) { title,_ -> storeTasks(tasks+TaskItem(System.currentTimeMillis(),title));taskDialog=false }
         if(noteDialog) EntryDialog("פתק חדש","כותרת הפתק",true,{noteDialog=false}) { title,body -> storeNotes(notes+NoteItem(System.currentTimeMillis(),title,body));noteDialog=false }
         if(habitDialog) EntryDialog("הרגל חדש","לדוגמה: הליכה או לימוד",false,{habitDialog=false}) { title,_ -> storeHabits(habits+HabitItem(System.currentTimeMillis(),title));habitDialog=false }
+        if(editingNote!=null) NoteEditDialog(editingNote!!,{editingNote=null}) { title,body -> val oldNote=editingNote!!;storeNotes(notes.map{if(it.id==oldNote.id)oldNote.copy(title=title,body=body)else it});editingNote=null }
     }
 }
 
@@ -147,18 +149,63 @@ private fun LifeOsApp() {
 @Composable private fun Tile(title:String,sub:String,icon:String,modifier:Modifier=Modifier,onClick:()->Unit) { Column(modifier.background(Color.White,RoundedCornerShape(17.dp)).clickable(onClick=onClick).padding(15.dp),verticalArrangement=Arrangement.spacedBy(7.dp)){Text(icon,fontSize=23.sp,color=OrangeDark);Text(title,fontWeight=FontWeight.Bold,fontSize=14.sp);Text(sub,fontSize=11.sp,color=Muted)} }
 
 @Composable private fun TasksScreen(tasks:List<TaskItem>,add:()->Unit,toggle:(TaskItem)->Unit,delete:(TaskItem)->Unit) {
+    var query by remember { mutableStateOf("") }
+    var filter by remember { mutableStateOf("הכל") }
+    val shown=tasks.filter { it.title.contains(query,true) && when(filter) { "פתוחות" -> !it.done; "הושלמו" -> it.done; else -> true } }.sortedBy { it.done }
     Column(Modifier.fillMaxSize().padding(horizontal=15.dp)) {
-        Row(Modifier.fillMaxWidth().padding(vertical=10.dp),horizontalArrangement=Arrangement.SpaceBetween,verticalAlignment=Alignment.CenterVertically){Text("${tasks.count{!it.done}} משימות לביצוע",color=Muted,fontSize=13.sp);Button(onClick=add,shape=RoundedCornerShape(12.dp)){Text("+ הוסף")}}
-        if(tasks.isEmpty()) Empty("הרשימה ריקה","כשתוסיף משימות, הן יופיעו כאן.")
-        else LazyColumn(verticalArrangement=Arrangement.spacedBy(8.dp)) { items(tasks.sortedBy{it.done},key={it.id}) { t -> Row(Modifier.fillMaxWidth().background(Color.White,RoundedCornerShape(14.dp)).padding(10.dp),verticalAlignment=Alignment.CenterVertically){Checkbox(t.done,{toggle(t)},colors=CheckboxDefaults.colors(checkedColor=OrangeDark));Text(t.title,Modifier.weight(1f).padding(horizontal=7.dp),fontSize=14.sp);Text("×",Modifier.clickable{delete(t)}.padding(8.dp),fontSize=20.sp,color=Muted)} } }
+        Row(Modifier.fillMaxWidth().padding(vertical=10.dp),horizontalArrangement=Arrangement.SpaceBetween,verticalAlignment=Alignment.CenterVertically) {
+            Text("\${tasks.count{!it.done}} משימות לביצוע",color=Muted,fontSize=13.sp)
+            Button(onClick=add,shape=RoundedCornerShape(12.dp)){Text("+ הוסף")}
+        }
+        OutlinedTextField(query,{query=it},Modifier.fillMaxWidth(),singleLine=true,placeholder={Text("חיפוש משימה…")},shape=RoundedCornerShape(13.dp))
+        Row(horizontalArrangement=Arrangement.spacedBy(6.dp),modifier=Modifier.padding(vertical=7.dp)) {
+            listOf("הכל","פתוחות","הושלמו").forEach { FilterChip(selected=filter==it,onClick={filter=it},label={Text(it)}) }
+        }
+        if(shown.isEmpty()) Empty(if(tasks.isEmpty())"הרשימה ריקה" else "לא נמצאו משימות","הוסף משימה או שנה את החיפוש.")
+        else LazyColumn(verticalArrangement=Arrangement.spacedBy(8.dp),contentPadding=PaddingValues(bottom=16.dp)) {
+            items(shown,key={it.id}) { t ->
+                Row(Modifier.fillMaxWidth().background(Color.White,RoundedCornerShape(14.dp)).padding(10.dp),verticalAlignment=Alignment.CenterVertically) {
+                    Checkbox(t.done,{toggle(t)},colors=CheckboxDefaults.colors(checkedColor=OrangeDark))
+                    Text(t.title,Modifier.weight(1f).padding(horizontal=7.dp),fontSize=14.sp)
+                    Text("×",Modifier.clickable{delete(t)}.padding(8.dp),fontSize=20.sp,color=Muted)
+                }
+            }
+        }
     }
 }
-@Composable private fun NotesScreen(notes:List<NoteItem>,add:()->Unit,delete:(NoteItem)->Unit) {
+@Composable private fun NotesScreen(notes:List<NoteItem>,add:()->Unit,delete:(NoteItem)->Unit,edit:(NoteItem)->Unit) {
+    var query by remember { mutableStateOf("") }
+    val shown=notes.filter { it.title.contains(query,true)||it.body.contains(query,true) }.reversed()
     Column(Modifier.fillMaxSize().padding(horizontal=15.dp)) {
-        Row(Modifier.fillMaxWidth().padding(vertical=10.dp),horizontalArrangement=Arrangement.SpaceBetween,verticalAlignment=Alignment.CenterVertically){Text("${notes.size} פתקים שמורים",color=Muted,fontSize=13.sp);Button(onClick=add,shape=RoundedCornerShape(12.dp)){Text("+ פתק חדש")}}
-        if(notes.isEmpty()) Empty("עוד אין פתקים","שמור כאן רעיון, מחשבה או תזכורת.")
-        else LazyColumn(verticalArrangement=Arrangement.spacedBy(9.dp)){items(notes.reversed(),key={it.id}){n->Column(Modifier.fillMaxWidth().background(Color.White,RoundedCornerShape(15.dp)).padding(14.dp)){Row(verticalAlignment=Alignment.CenterVertically){Text(n.title,Modifier.weight(1f),fontWeight=FontWeight.Bold);Text("×",Modifier.clickable{delete(n)}.padding(5.dp),fontSize=20.sp,color=Muted)};if(n.body.isNotBlank())Text(n.body,color=Muted,fontSize=13.sp,modifier=Modifier.padding(top=6.dp))}}}
+        Row(Modifier.fillMaxWidth().padding(vertical=10.dp),horizontalArrangement=Arrangement.SpaceBetween,verticalAlignment=Alignment.CenterVertically) {
+            Text("\${notes.size} פתקים שמורים",color=Muted,fontSize=13.sp)
+            Button(onClick=add,shape=RoundedCornerShape(12.dp)){Text("+ פתק חדש")}
+        }
+        OutlinedTextField(query,{query=it},Modifier.fillMaxWidth(),singleLine=true,placeholder={Text("חיפוש בפתקים…")},shape=RoundedCornerShape(13.dp))
+        if(shown.isEmpty()) Empty("אין פתקים להצגה","שמור כאן רעיון, מחשבה או תזכורת.")
+        else LazyColumn(verticalArrangement=Arrangement.spacedBy(9.dp),contentPadding=PaddingValues(top=9.dp,bottom=16.dp)) {
+            items(shown,key={it.id}) { n ->
+                Column(Modifier.fillMaxWidth().background(Color.White,RoundedCornerShape(15.dp)).clickable{edit(n)}.padding(14.dp)) {
+                    Row(verticalAlignment=Alignment.CenterVertically) {
+                        Text(n.title,Modifier.weight(1f),fontWeight=FontWeight.Bold)
+                        Text("✎",Modifier.clickable{edit(n)}.padding(5.dp),color=Muted)
+                        Text("×",Modifier.clickable{delete(n)}.padding(5.dp),fontSize=20.sp,color=Muted)
+                    }
+                    if(n.body.isNotBlank()) Text(n.body,color=Muted,fontSize=13.sp,modifier=Modifier.padding(top=6.dp),maxLines=4,overflow=TextOverflow.Ellipsis)
+                }
+            }
+        }
     }
+}
+@Composable private fun NoteEditDialog(note:NoteItem,onDismiss:()->Unit,onSave:(String,String)->Unit) {
+    var title by remember(note.id) { mutableStateOf(note.title) }
+    var body by remember(note.id) { mutableStateOf(note.body) }
+    AlertDialog(onDismissRequest=onDismiss,title={Text("עריכת פתק",fontWeight=FontWeight.Bold)},text={
+        Column(verticalArrangement=Arrangement.spacedBy(9.dp)) {
+            OutlinedTextField(title,{title=it},label={Text("כותרת")},singleLine=true)
+            OutlinedTextField(body,{body=it},label={Text("תוכן הפתק")},minLines=4)
+        }
+    },confirmButton={TextButton(onClick={if(title.isNotBlank())onSave(title.trim(),body.trim())},enabled=title.isNotBlank()){Text("שמירה")}},dismissButton={TextButton(onClick=onDismiss){Text("ביטול")}},containerColor=Color.White)
 }
 @Composable private fun HabitsScreen(habits:List<HabitItem>,add:()->Unit,toggle:(HabitItem)->Unit,delete:(HabitItem)->Unit) {
     val done=habits.count{it.completed}
