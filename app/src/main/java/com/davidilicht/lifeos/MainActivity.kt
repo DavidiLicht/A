@@ -1,0 +1,179 @@
+package com.davidilicht.lifeos
+
+import android.media.MediaPlayer
+import android.net.Uri
+import android.os.Bundle
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.setContent
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.LayoutDirection
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import org.json.JSONArray
+import org.json.JSONObject
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+
+private val Orange = Color(0xFFFF8A32)
+private val OrangeDark = Color(0xFFE66E18)
+private val Ink = Color(0xFF252525)
+private val Muted = Color(0xFF777777)
+private val Canvas = Color(0xFFFFF9F4)
+
+data class TaskItem(val id: Long, val title: String, val done: Boolean = false)
+data class NoteItem(val id: Long, val title: String, val body: String)
+
+class MainActivity : ComponentActivity() {
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        setContent { LifeOsApp() }
+    }
+}
+
+@Composable
+private fun LifeOsApp() {
+    val context = LocalContext.current
+    val prefs = remember { context.getSharedPreferences("life_os", 0) }
+    var tasks by remember { mutableStateOf(readTasks(prefs.getString("tasks", "[]") ?: "[]")) }
+    var notes by remember { mutableStateOf(readNotes(prefs.getString("notes", "[]") ?: "[]")) }
+    var page by remember { mutableStateOf("בית") }
+    var taskDialog by remember { mutableStateOf(false) }
+    var noteDialog by remember { mutableStateOf(false) }
+    var song by remember { mutableStateOf("עדיין לא נבחר שיר") }
+    var status by remember { mutableStateOf("בחר קובץ שמע מהמכשיר") }
+    var playing by remember { mutableStateOf(false) }
+    var player by remember { mutableStateOf<MediaPlayer?>(null) }
+
+    fun storeTasks(list: List<TaskItem>) {
+        tasks = list
+        prefs.edit().putString("tasks", JSONArray().apply { list.forEach { put(JSONObject().put("id",it.id).put("title",it.title).put("done",it.done)) } }.toString()).apply()
+    }
+    fun storeNotes(list: List<NoteItem>) {
+        notes = list
+        prefs.edit().putString("notes", JSONArray().apply { list.forEach { put(JSONObject().put("id",it.id).put("title",it.title).put("body",it.body)) } }.toString()).apply()
+    }
+    val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
+        if (uri != null) {
+            song = uri.lastPathSegment?.substringAfterLast(':') ?: "קובץ שמע"
+            player?.release()
+            player = MediaPlayer().apply {
+                try {
+                    setDataSource(context, uri)
+                    setOnPreparedListener { it.start(); playing = true; status = "מתנגן עכשיו" }
+                    setOnCompletionListener { playing = false; status = "הניגון הסתיים" }
+                    setOnErrorListener { _, _, _ -> playing = false; status = "לא ניתן לנגן את הקובץ"; true }
+                    prepareAsync()
+                    status = "טוען את השיר…"
+                } catch (_: Exception) { status = "לא ניתן לפתוח את הקובץ" }
+            }
+        }
+    }
+    DisposableEffect(Unit) { onDispose { player?.release(); player = null } }
+
+    MaterialTheme(colorScheme = lightColorScheme(primary=OrangeDark, secondary=Orange, background=Canvas, surface=Color.White, onSurface=Ink)) {
+        CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Rtl) {
+            Scaffold(containerColor=Canvas, bottomBar={
+                NavigationBar(containerColor=Color.White) {
+                    listOf("בית" to "⌂","משימות" to "✓","פתקים" to "▤","יומן" to "▦","מוזיקה" to "♫").forEach { (label,icon) ->
+                        NavigationBarItem(selected=page==label,onClick={page=label},icon={Text(icon,fontSize=21.sp)},label={Text(label,fontSize=10.sp)},colors=NavigationBarItemDefaults.colors(selectedIconColor=OrangeDark,selectedTextColor=OrangeDark,indicatorColor=Color(0xFFFFE8D7)))
+                    }
+                }
+            }) { pad ->
+                Column(Modifier.fillMaxSize().padding(pad)) {
+                    Header(page)
+                    when(page) {
+                        "בית" -> Home(tasks,notes,{page="משימות"},{page="פתקים"},{page="מוזיקה"},{taskDialog=true})
+                        "משימות" -> TasksScreen(tasks,{taskDialog=true},{t->storeTasks(tasks.map{if(it.id==t.id)t.copy(done=!t.done)else it})},{t->storeTasks(tasks.filterNot{it.id==t.id})})
+                        "פתקים" -> NotesScreen(notes,{noteDialog=true},{n->storeNotes(notes.filterNot{it.id==n.id})})
+                        "יומן" -> CalendarScreen(tasks)
+                        else -> MusicScreen(song,status,playing,{picker.launch(arrayOf("audio/*"))},{
+                            val p=player
+                            if(p==null) picker.launch(arrayOf("audio/*")) else try { if(playing){p.pause();playing=false;status="מושהה"}else{p.start();playing=true;status="מתנגן עכשיו"} } catch(_:Exception){status="שגיאה בניגון"}
+                        })
+                    }
+                }
+            }
+        }
+        if(taskDialog) EntryDialog("משימה חדשה","מה צריך לעשות?",false,{taskDialog=false}) { title,_ -> storeTasks(tasks+TaskItem(System.currentTimeMillis(),title));taskDialog=false }
+        if(noteDialog) EntryDialog("פתק חדש","כותרת הפתק",true,{noteDialog=false}) { title,body -> storeNotes(notes+NoteItem(System.currentTimeMillis(),title,body));noteDialog=false }
+    }
+}
+
+@Composable private fun Header(page:String) {
+    Row(Modifier.fillMaxWidth().background(Color.White).padding(horizontal=18.dp,vertical=12.dp),horizontalArrangement=Arrangement.SpaceBetween,verticalAlignment=Alignment.CenterVertically) {
+        Column { Text("LIFE OS",fontSize=20.sp,fontWeight=FontWeight.Black,color=OrangeDark,letterSpacing=1.sp);Text(page,fontSize=12.sp,color=Muted) }
+        Box(Modifier.size(38.dp).background(Color(0xFFFFE8D7),CircleShape),contentAlignment=Alignment.Center){Text("✦",color=OrangeDark,fontSize=20.sp)}
+    }
+}
+
+@Composable private fun Home(tasks:List<TaskItem>,notes:List<NoteItem>,goTasks:()->Unit,goNotes:()->Unit,goMusic:()->Unit,add:()->Unit) {
+    LazyColumn(Modifier.fillMaxSize().padding(horizontal=16.dp),contentPadding=PaddingValues(top=18.dp,bottom=20.dp),verticalArrangement=Arrangement.spacedBy(13.dp)) {
+        item { Column { Text(greeting(),fontSize=25.sp,fontWeight=FontWeight.Bold);Text("המרכז האישי שלך. הכל במקום אחד.",fontSize=13.sp,color=Muted) } }
+        item { Row(horizontalArrangement=Arrangement.spacedBy(10.dp)) { Stat("משימות פתוחות",tasks.count{!it.done}.toString(),Modifier.weight(1f));Stat("פתקים",notes.size.toString(),Modifier.weight(1f)) } }
+        item { Row(horizontalArrangement=Arrangement.spacedBy(10.dp)) { Tile("המשימות שלי","לנהל את היום","✓",Modifier.weight(1f),goTasks);Tile("הפתקים שלי","רעיונות ומחשבות","▤",Modifier.weight(1f),goNotes) } }
+        item { Tile("נגן מוזיקה","השירים מהמכשיר","♫",Modifier.fillMaxWidth(),goMusic) }
+        item { Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween,verticalAlignment=Alignment.CenterVertically) { Text("המשימות הבאות",fontSize=17.sp,fontWeight=FontWeight.Bold);TextButton(onClick=goTasks){Text("לכל המשימות")} } }
+        if(tasks.none{!it.done}) item { Empty("אין משימות פתוחות","אפשר להוסיף משימה קטנה ולהתחיל.") }
+        else items(tasks.filter{!it.done}.take(3),key={it.id}) { t -> Row(Modifier.fillMaxWidth().background(Color.White,RoundedCornerShape(14.dp)).padding(14.dp),verticalAlignment=Alignment.CenterVertically){Box(Modifier.size(8.dp).background(Orange,CircleShape));Spacer(Modifier.width(10.dp));Text(t.title,fontSize=14.sp,maxLines=1,overflow=TextOverflow.Ellipsis)} }
+        item { Button(onClick=add,modifier=Modifier.fillMaxWidth().height(49.dp),shape=RoundedCornerShape(14.dp)){Text("+  משימה חדשה")} }
+    }
+}
+@Composable private fun Stat(title:String,value:String,modifier:Modifier=Modifier) { Column(modifier.background(Color.White,RoundedCornerShape(17.dp)).padding(15.dp)){Text("✦",color=OrangeDark,fontSize=19.sp);Text(value,fontSize=25.sp,fontWeight=FontWeight.Bold);Text(title,fontSize=11.sp,color=Muted)} }
+@Composable private fun Tile(title:String,sub:String,icon:String,modifier:Modifier=Modifier,onClick:()->Unit) { Column(modifier.background(Color.White,RoundedCornerShape(17.dp)).clickable(onClick=onClick).padding(15.dp),verticalArrangement=Arrangement.spacedBy(7.dp)){Text(icon,fontSize=23.sp,color=OrangeDark);Text(title,fontWeight=FontWeight.Bold,fontSize=14.sp);Text(sub,fontSize=11.sp,color=Muted)} }
+
+@Composable private fun TasksScreen(tasks:List<TaskItem>,add:()->Unit,toggle:(TaskItem)->Unit,delete:(TaskItem)->Unit) {
+    Column(Modifier.fillMaxSize().padding(horizontal=15.dp)) {
+        Row(Modifier.fillMaxWidth().padding(vertical=10.dp),horizontalArrangement=Arrangement.SpaceBetween,verticalAlignment=Alignment.CenterVertically){Text("${tasks.count{!it.done}} משימות לביצוע",color=Muted,fontSize=13.sp);Button(onClick=add,shape=RoundedCornerShape(12.dp)){Text("+ הוסף")}}
+        if(tasks.isEmpty()) Empty("הרשימה ריקה","כשתוסיף משימות, הן יופיעו כאן.")
+        else LazyColumn(verticalArrangement=Arrangement.spacedBy(8.dp)) { items(tasks.sortedBy{it.done},key={it.id}) { t -> Row(Modifier.fillMaxWidth().background(Color.White,RoundedCornerShape(14.dp)).padding(10.dp),verticalAlignment=Alignment.CenterVertically){Checkbox(t.done,{toggle(t)},colors=CheckboxDefaults.colors(checkedColor=OrangeDark));Text(t.title,Modifier.weight(1f).padding(horizontal=7.dp),fontSize=14.sp);Text("×",Modifier.clickable{delete(t)}.padding(8.dp),fontSize=20.sp,color=Muted)} } }
+    }
+}
+@Composable private fun NotesScreen(notes:List<NoteItem>,add:()->Unit,delete:(NoteItem)->Unit) {
+    Column(Modifier.fillMaxSize().padding(horizontal=15.dp)) {
+        Row(Modifier.fillMaxWidth().padding(vertical=10.dp),horizontalArrangement=Arrangement.SpaceBetween,verticalAlignment=Alignment.CenterVertically){Text("${notes.size} פתקים שמורים",color=Muted,fontSize=13.sp);Button(onClick=add,shape=RoundedCornerShape(12.dp)){Text("+ פתק חדש")}}
+        if(notes.isEmpty()) Empty("עוד אין פתקים","שמור כאן רעיון, מחשבה או תזכורת.")
+        else LazyColumn(verticalArrangement=Arrangement.spacedBy(9.dp)){items(notes.reversed(),key={it.id}){n->Column(Modifier.fillMaxWidth().background(Color.White,RoundedCornerShape(15.dp)).padding(14.dp)){Row(verticalAlignment=Alignment.CenterVertically){Text(n.title,Modifier.weight(1f),fontWeight=FontWeight.Bold);Text("×",Modifier.clickable{delete(n)}.padding(5.dp),fontSize=20.sp,color=Muted)};if(n.body.isNotBlank())Text(n.body,color=Muted,fontSize=13.sp,modifier=Modifier.padding(top=6.dp))}}}
+    }
+}
+@Composable private fun CalendarScreen(tasks:List<TaskItem>) {
+    val date=remember{SimpleDateFormat("EEEE, d בMMMM",Locale("he","IL")).format(Date())}
+    Column(Modifier.fillMaxSize().padding(18.dp),verticalArrangement=Arrangement.spacedBy(13.dp)) {
+        Text(date,fontSize=21.sp,fontWeight=FontWeight.Bold);Text("היום שלך",color=Muted,fontSize=13.sp)
+        Column(Modifier.fillMaxWidth().background(Color.White,RoundedCornerShape(17.dp)).padding(16.dp)) { Text("משימות פתוחות",fontWeight=FontWeight.Bold,fontSize=16.sp);Spacer(Modifier.height(9.dp));val open=tasks.filter{!it.done};if(open.isEmpty())Text("אין משימות פתוחות כרגע.",color=Muted,fontSize=13.sp) else open.forEach{Text("•  ${it.title}",Modifier.padding(vertical=4.dp),fontSize=14.sp)} }
+        Text("בהמשך: אירועים, תזכורות ותצוגת שבוע.",fontSize=12.sp,color=Muted)
+    }
+}
+@Composable private fun MusicScreen(song:String,status:String,playing:Boolean,pick:()->Unit,toggle:()->Unit) {
+    Column(Modifier.fillMaxSize().padding(18.dp),horizontalAlignment=Alignment.CenterHorizontally,verticalArrangement=Arrangement.Center) {
+        Box(Modifier.size(145.dp).background(Color(0xFFFFE8D7),RoundedCornerShape(35.dp)),contentAlignment=Alignment.Center){Text("♫",fontSize=75.sp,color=OrangeDark)}
+        Spacer(Modifier.height(22.dp));Text("הנגן שלך",fontSize=23.sp,fontWeight=FontWeight.Bold);Text(song,Modifier.padding(top=8.dp),fontSize=14.sp,maxLines=1,overflow=TextOverflow.Ellipsis);Text(status,Modifier.padding(top=5.dp),fontSize=12.sp,color=Muted)
+        Spacer(Modifier.height(20.dp));Row(horizontalArrangement=Arrangement.spacedBy(10.dp)){Button(onClick=pick,shape=RoundedCornerShape(13.dp)){Text("בחירת שיר")};OutlinedButton(onClick=toggle,shape=RoundedCornerShape(13.dp)){Text(if(playing)"השהיה Ⅱ" else "נגן ▶")}}
+        Text("הנגן מנגן קובצי שמע שתבחר מהמכשיר.",Modifier.padding(top=13.dp),fontSize=11.sp,color=Muted)
+    }
+}
+@Composable private fun EntryDialog(title:String,hint:String,multiline:Boolean,onDismiss:()->Unit,onSave:(String,String)->Unit) {
+    var name by remember{mutableStateOf("")};var body by remember{mutableStateOf("")}
+    AlertDialog(onDismissRequest=onDismiss,title={Text(title,fontWeight=FontWeight.Bold)},text={Column(verticalArrangement=Arrangement.spacedBy(9.dp)){OutlinedTextField(name,{name=it},label={Text(hint)},singleLine=true);if(multiline)OutlinedTextField(body,{body=it},label={Text("תוכן הפתק")},minLines=3)}},confirmButton={TextButton(onClick={if(name.isNotBlank())onSave(name.trim(),body.trim())},enabled=name.isNotBlank()){Text("שמירה")}},dismissButton={TextButton(onClick=onDismiss){Text("ביטול")}},containerColor=Color.White)
+}
+@Composable private fun Empty(title:String,sub:String) { Column(Modifier.fillMaxWidth().padding(vertical=40.dp),horizontalAlignment=Alignment.CenterHorizontally){Text("✦",fontSize=34.sp,color=Orange);Spacer(Modifier.height(9.dp));Text(title,fontWeight=FontWeight.Bold,fontSize=16.sp);Text(sub,color=Muted,fontSize=12.sp,modifier=Modifier.padding(top=5.dp))} }
+private fun greeting():String { val h=java.util.Calendar.getInstance().get(java.util.Calendar.HOUR_OF_DAY);return when(h){in 5..11->"בוקר טוב ☀️";in 12..16->"צהריים טובים";in 17..21->"ערב טוב";else->"לילה טוב 🌙"} }
+private fun readTasks(raw:String):List<TaskItem> = try { val a=JSONArray(raw);(0 until a.length()).map{val o=a.getJSONObject(it);TaskItem(o.getLong("id"),o.getString("title"),o.optBoolean("done"))} }catch(_:Exception){emptyList()}
+private fun readNotes(raw:String):List<NoteItem> = try { val a=JSONArray(raw);(0 until a.length()).map{val o=a.getJSONObject(it);NoteItem(o.getLong("id"),o.getString("title"),o.optString("body"))} }catch(_:Exception){emptyList()}
