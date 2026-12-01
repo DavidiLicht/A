@@ -129,7 +129,7 @@ private fun LifeOsApp() {
                     Header(page)
                     when(page) {
                         "בית" -> Home(tasks,notes,{page="משימות"},{page="פתקים"},{page="הרגלים"},{page="עוד"},{taskDialog=true})
-                        "משימות" -> TasksScreen(tasks,{taskDialog=true},{t->storeTasks(tasks.map{if(it.id==t.id)t.copy(done=!t.done)else it})},{t->storeTasks(tasks.filterNot{it.id==t.id})})
+                        "משימות" -> TasksScreen(tasks,{taskDialog=true},{t->storeTasks(tasks.map{if(it.id==t.id)t.copy(done=!it.done)else it})},{t->storeTasks(tasks.filterNot{it.id==t.id})},{t->editingTask=t})
                         "פתקים" -> NotesScreen(notes,{noteDialog=true},{n->storeNotes(notes.filterNot{it.id==n.id})},{n->editingNote=n})
                         "הרגלים" -> HabitsScreen(habits,{habitDialog=true},{h->storeHabits(habits.map{if(it.id==h.id)it.copy(completed=!it.completed)else it})},{h->storeHabits(habits.filterNot{it.id==h.id})})
                         "עוד" -> MoreScreen({page="יומן"},{page="מוזיקה"},{exportBackup.launch("life-os-backup.json")},{confirmImport=true})
