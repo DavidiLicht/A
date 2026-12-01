@@ -1,6 +1,18 @@
 package com.davidilicht.lifeos
 
+import android.app.AlarmManager
+import android.app.DatePickerDialog
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.app.TimePickerDialog
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
 import android.media.MediaPlayer
+import android.os.Build
+import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Bundle
 import androidx.activity.ComponentActivity
@@ -41,6 +53,42 @@ private val Canvas = Color(0xFFFFF9F4)
 data class TaskItem(val id: Long, val title: String, val done: Boolean = false)
 data class NoteItem(val id: Long, val title: String, val body: String)
 data class HabitItem(val id: Long, val title: String, val completed: Boolean = false)
+data class EventItem(val id: Long, val title: String, val timeMillis: Long, val notes: String = "")
+
+class EventReminderReceiver : BroadcastReceiver() {
+    override fun onReceive(context: Context, intent: Intent) {
+        val channelId = "life_os_events"
+        val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            manager.createNotificationChannel(NotificationChannel(channelId, "תזכורות יומן", NotificationManager.IMPORTANCE_HIGH))
+        }
+        val builder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) Notification.Builder(context, channelId) else Notification.Builder(context)
+        val notification = builder.setSmallIcon(android.R.drawable.ic_dialog_info)
+            .setContentTitle(intent.getStringExtra("title") ?: "תזכורת")
+            .setContentText(intent.getStringExtra("notes").orEmpty().ifBlank { "האירוע שלך מתחיל עכשיו" })
+            .setAutoCancel(true).build()
+        manager.notify(intent.getLongExtra("event_id", System.currentTimeMillis()).toInt(), notification)
+    }
+}
+
+private fun scheduleEventReminder(context: Context, event: EventItem) {
+    val alarmManager = context.getSystemService(Context.ALARM_SERVICE) as AlarmManager
+    val intent = Intent(context, EventReminderReceiver::class.java)
+        .putExtra("event_id", event.id).putExtra("title", event.title).putExtra("notes", event.notes)
+    val pending = PendingIntent.getBroadcast(context, event.id.toInt(), intent,
+        PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
+    alarmManager.cancel(pending)
+    if (event.timeMillis > System.currentTimeMillis()) {
+        alarmManager.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, event.timeMillis, pending)
+    }
+}
+
+private fun cancelEventReminder(context: Context, eventId: Long) {
+    val intent = Intent(context, EventReminderReceiver::class.java)
+    val pending = PendingIntent.getBroadcast(context, eventId.toInt(), intent,
+        PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
+    (context.getSystemService(Context.ALARM_SERVICE) as AlarmManager).cancel(pending)
+}
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -53,16 +101,25 @@ class MainActivity : ComponentActivity() {
 private fun LifeOsApp() {
     val context = LocalContext.current
     val prefs = remember { context.getSharedPreferences("life_os", 0) }
+    val notificationPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { }
+    LaunchedEffect(Unit) {
+        if (Build.VERSION.SDK_INT >= 33 && context.checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+            notificationPermission.launch(android.Manifest.permission.POST_NOTIFICATIONS)
+        }
+    }
     var tasks by remember { mutableStateOf(readTasks(prefs.getString("tasks", "[]") ?: "[]")) }
     val todayKey = remember { SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date()) }
     var notes by remember { mutableStateOf(readNotes(prefs.getString("notes", "[]") ?: "[]")) }
     var habits by remember { mutableStateOf(readHabits(prefs.getString("habits", "[]") ?: "[]").map { if(prefs.getString("habits_date","") == todayKey) it else it.copy(completed=false) }) }
+    var events by remember { mutableStateOf(readEvents(prefs.getString("events", "[]") ?: "[]")) }
     var habitDialog by remember { mutableStateOf(false) }
     var page by remember { mutableStateOf("בית") }
     var taskDialog by remember { mutableStateOf(false) }
     var noteDialog by remember { mutableStateOf(false) }
     var editingNote by remember { mutableStateOf<NoteItem?>(null) }
     var editingTask by remember { mutableStateOf<TaskItem?>(null) }
+    var editingEvent by remember { mutableStateOf<EventItem?>(null) }
+    var eventDialog by remember { mutableStateOf(false) }
     var song by remember { mutableStateOf("עדיין לא נבחר שיר") }
     var status by remember { mutableStateOf("בחר קובץ שמע מהמכשיר") }
     var playing by remember { mutableStateOf(false) }
@@ -73,6 +130,12 @@ private fun LifeOsApp() {
         prefs.edit().putString("tasks", JSONArray().apply { list.forEach { put(JSONObject().put("id",it.id).put("title",it.title).put("done",it.done)) } }.toString()).apply()
     }
     fun storeHabits(list: List<HabitItem>) { habits = list; prefs.edit().putString("habits_date",todayKey).putString("habits", JSONArray().apply { list.forEach { put(JSONObject().put("id",it.id).put("title",it.title).put("completed",it.completed)) } }.toString()).apply() }
+    fun storeEvents(list: List<EventItem>) {
+        events = list.sortedBy { it.timeMillis }
+        prefs.edit().putString("events", JSONArray().apply {
+            events.forEach { put(JSONObject().put("id",it.id).put("title",it.title).put("timeMillis",it.timeMillis).put("notes",it.notes)) }
+        }.toString()).apply()
+    }
     fun storeNotes(list: List<NoteItem>) {
         notes = list
         prefs.edit().putString("notes", JSONArray().apply { list.forEach { put(JSONObject().put("id",it.id).put("title",it.title).put("body",it.body)) } }.toString()).apply()
@@ -83,6 +146,7 @@ private fun LifeOsApp() {
                 .put("tasks", JSONArray().apply { tasks.forEach { put(JSONObject().put("id",it.id).put("title",it.title).put("done",it.done)) } })
                 .put("notes", JSONArray().apply { notes.forEach { put(JSONObject().put("id",it.id).put("title",it.title).put("body",it.body)) } })
                 .put("habits", JSONArray().apply { habits.forEach { put(JSONObject().put("id",it.id).put("title",it.title).put("completed",it.completed)) } })
+                .put("events", JSONArray().apply { events.forEach { put(JSONObject().put("id",it.id).put("title",it.title).put("timeMillis",it.timeMillis).put("notes",it.notes)) } })
             context.contentResolver.openOutputStream(uri)?.use { it.write(data.toString(2).toByteArray(Charsets.UTF_8)) }
             android.widget.Toast.makeText(context,"הגיבוי נשמר",android.widget.Toast.LENGTH_SHORT).show()
         } catch (_: Exception) { android.widget.Toast.makeText(context,"שמירת הגיבוי נכשלה",android.widget.Toast.LENGTH_SHORT).show() }
@@ -94,6 +158,10 @@ private fun LifeOsApp() {
             storeTasks(readTasks(data.optJSONArray("tasks")?.toString() ?: "[]"))
             storeNotes(readNotes(data.optJSONArray("notes")?.toString() ?: "[]"))
             storeHabits(readHabits(data.optJSONArray("habits")?.toString() ?: "[]"))
+            val restoredEvents = readEvents(data.optJSONArray("events")?.toString() ?: "[]")
+            events.forEach { cancelEventReminder(context, it.id) }
+            storeEvents(restoredEvents)
+            restoredEvents.forEach { scheduleEventReminder(context, it) }
             android.widget.Toast.makeText(context,"הגיבוי שוחזר בהצלחה",android.widget.Toast.LENGTH_SHORT).show()
         } catch (_: Exception) { android.widget.Toast.makeText(context,"קובץ הגיבוי אינו תקין",android.widget.Toast.LENGTH_SHORT).show() }
     }
@@ -133,7 +201,10 @@ private fun LifeOsApp() {
                         "פתקים" -> NotesScreen(notes,{noteDialog=true},{n->storeNotes(notes.filterNot{it.id==n.id})},{n->editingNote=n})
                         "הרגלים" -> HabitsScreen(habits,{habitDialog=true},{h->storeHabits(habits.map{if(it.id==h.id)it.copy(completed=!it.completed)else it})},{h->storeHabits(habits.filterNot{it.id==h.id})})
                         "עוד" -> MoreScreen({page="יומן"},{page="מוזיקה"},{exportBackup.launch("life-os-backup.json")},{confirmImport=true})
-                        "יומן" -> CalendarScreen(tasks)
+                        "יומן" -> CalendarScreen(tasks,events,{eventDialog=true},{editingEvent=it},{event ->
+                            cancelEventReminder(context,event.id)
+                            storeEvents(events.filterNot{it.id==event.id})
+                        })
                         else -> MusicScreen(song,status,playing,{picker.launch(arrayOf("audio/*"))},{
                             val p=player
                             if(p==null) picker.launch(arrayOf("audio/*")) else try { if(playing){p.pause();playing=false;status="מושהה"}else{p.start();playing=true;status="מתנגן עכשיו"} } catch(_:Exception){status="שגיאה בניגון"}
@@ -141,6 +212,20 @@ private fun LifeOsApp() {
                     }
                 }
             }
+        }
+        if(eventDialog) EventEditDialog(null,{eventDialog=false}) { title,time,notes ->
+            val event=EventItem(System.currentTimeMillis(),title,time,notes)
+            storeEvents(events+event)
+            scheduleEventReminder(context,event)
+            eventDialog=false
+        }
+        if(editingEvent!=null) EventEditDialog(editingEvent!!,{editingEvent=null}) { title,time,notes ->
+            val oldEvent=editingEvent!!
+            cancelEventReminder(context,oldEvent.id)
+            val updated=oldEvent.copy(title=title,timeMillis=time,notes=notes)
+            storeEvents(events.map{if(it.id==oldEvent.id)updated else it})
+            scheduleEventReminder(context,updated)
+            editingEvent=null
         }
         if(taskDialog) EntryDialog("משימה חדשה","מה צריך לעשות?",false,{taskDialog=false}) { title,_ -> storeTasks(tasks+TaskItem(System.currentTimeMillis(),title));taskDialog=false }
         if(noteDialog) EntryDialog("פתק חדש","כותרת הפתק",true,{noteDialog=false}) { title,body -> storeNotes(notes+NoteItem(System.currentTimeMillis(),title,body));noteDialog=false }
@@ -253,13 +338,64 @@ private fun LifeOsApp() {
     }
 }
 
-@Composable private fun CalendarScreen(tasks:List<TaskItem>) {
+@Composable private fun CalendarScreen(tasks:List<TaskItem>,events:List<EventItem>,add:()->Unit,edit:(EventItem)->Unit,delete:(EventItem)->Unit) {
     val date=remember{SimpleDateFormat("EEEE, d בMMMM",Locale("he","IL")).format(Date())}
-    Column(Modifier.fillMaxSize().padding(18.dp),verticalArrangement=Arrangement.spacedBy(13.dp)) {
-        Text(date,fontSize=21.sp,fontWeight=FontWeight.Bold);Text("היום שלך",color=Muted,fontSize=13.sp)
-        Column(Modifier.fillMaxWidth().background(Color.White,RoundedCornerShape(17.dp)).padding(16.dp)) { Text("משימות פתוחות",fontWeight=FontWeight.Bold,fontSize=16.sp);Spacer(Modifier.height(9.dp));val open=tasks.filter{!it.done};if(open.isEmpty())Text("אין משימות פתוחות כרגע.",color=Muted,fontSize=13.sp) else open.forEach{Text("•  ${it.title}",Modifier.padding(vertical=4.dp),fontSize=14.sp)} }
-        Text("בהמשך: אירועים, תזכורות ותצוגת שבוע.",fontSize=12.sp,color=Muted)
+    val upcoming=events.filter{it.timeMillis>=System.currentTimeMillis()-60_000}.sortedBy{it.timeMillis}
+    Column(Modifier.fillMaxSize().padding(16.dp),verticalArrangement=Arrangement.spacedBy(10.dp)) {
+        Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween,verticalAlignment=Alignment.CenterVertically) {
+            Column { Text("היומן שלי",fontSize=22.sp,fontWeight=FontWeight.Bold);Text(date,color=Muted,fontSize=12.sp) }
+            Button(onClick=add,shape=RoundedCornerShape(12.dp)){Text("+ אירוע")}
+        }
+        Text("האירועים הקרובים",fontWeight=FontWeight.Bold,fontSize=16.sp)
+        if(upcoming.isEmpty()) Empty("אין אירועים מתוכננים","אפשר להוסיף אירוע ולקבל תזכורת בזמן.")
+        else LazyColumn(Modifier.weight(1f),verticalArrangement=Arrangement.spacedBy(8.dp)) {
+            items(upcoming,key={it.id}) { event ->
+                Column(Modifier.fillMaxWidth().background(Color.White,RoundedCornerShape(14.dp)).clickable{edit(event)}.padding(13.dp)) {
+                    Row(verticalAlignment=Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f)) {
+                            Text(event.title,fontWeight=FontWeight.Bold,fontSize=15.sp)
+                            Text(SimpleDateFormat("EEE, d בMMMM • HH:mm",Locale("he","IL")).format(Date(event.timeMillis)),color=OrangeDark,fontSize=12.sp)
+                        }
+                        Text("✎",Modifier.clickable{edit(event)}.padding(7.dp),color=Muted)
+                        Text("×",Modifier.clickable{delete(event)}.padding(7.dp),color=Muted,fontSize=19.sp)
+                    }
+                    if(event.notes.isNotBlank()) Text(event.notes,color=Muted,fontSize=12.sp,modifier=Modifier.padding(top=5.dp))
+                }
+            }
+        }
+        Text("משימות פתוחות",fontWeight=FontWeight.Bold,fontSize=16.sp)
+        val open=tasks.filter{!it.done}
+        if(open.isEmpty()) Text("אין משימות פתוחות כרגע.",color=Muted,fontSize=13.sp)
+        else LazyColumn(Modifier.weight(1f),verticalArrangement=Arrangement.spacedBy(5.dp)) {
+            items(open,key={it.id}) { Text("•  ${it.title}",Modifier.fillMaxWidth().background(Color.White,RoundedCornerShape(10.dp)).padding(10.dp),fontSize=13.sp) }
+        }
     }
+}
+
+@Composable private fun EventEditDialog(event:EventItem?,onDismiss:()->Unit,onSave:(String,Long,String)->Unit) {
+    val context=LocalContext.current
+    var title by remember(event?.id){mutableStateOf(event?.title.orEmpty())}
+    var notes by remember(event?.id){mutableStateOf(event?.notes.orEmpty())}
+    var timeMillis by remember(event?.id){mutableStateOf(event?.timeMillis ?: (System.currentTimeMillis()+60*60*1000L))}
+    val dateText=SimpleDateFormat("d בMMMM yyyy",Locale("he","IL")).format(Date(timeMillis))
+    val timeText=SimpleDateFormat("HH:mm",Locale("he","IL")).format(Date(timeMillis))
+    AlertDialog(onDismissRequest=onDismiss,title={Text(if(event==null)"אירוע חדש" else "עריכת אירוע",fontWeight=FontWeight.Bold)},text={
+        Column(verticalArrangement=Arrangement.spacedBy(9.dp)) {
+            OutlinedTextField(title,{title=it},label={Text("שם האירוע")},singleLine=true)
+            Row(horizontalArrangement=Arrangement.spacedBy(8.dp)) {
+                OutlinedButton(onClick={
+                    val c=java.util.Calendar.getInstance().apply{timeInMillis=timeMillis}
+                    DatePickerDialog(context,{_,y,m,d->c.set(y,m,d);timeMillis=c.timeInMillis},c.get(java.util.Calendar.YEAR),c.get(java.util.Calendar.MONTH),c.get(java.util.Calendar.DAY_OF_MONTH)).show()
+                },modifier=Modifier.weight(1f)){Text(dateText,fontSize=11.sp)}
+                OutlinedButton(onClick={
+                    val c=java.util.Calendar.getInstance().apply{timeInMillis=timeMillis}
+                    TimePickerDialog(context,{_,h,m->c.set(java.util.Calendar.HOUR_OF_DAY,h);c.set(java.util.Calendar.MINUTE,m);c.set(java.util.Calendar.SECOND,0);timeMillis=c.timeInMillis},c.get(java.util.Calendar.HOUR_OF_DAY),c.get(java.util.Calendar.MINUTE),true).show()
+                }){Text(timeText)}
+            }
+            OutlinedTextField(notes,{notes=it},label={Text("הערות (לא חובה)")},minLines=2)
+            Text("תישלח התראה במכשיר בזמן האירוע.",fontSize=11.sp,color=Muted)
+        }
+    },confirmButton={TextButton(onClick={if(title.isNotBlank())onSave(title.trim(),timeMillis,notes.trim())},enabled=title.isNotBlank()){Text("שמירה")}},dismissButton={TextButton(onClick=onDismiss){Text("ביטול")}},containerColor=Color.White)
 }
 @Composable private fun MusicScreen(song:String,status:String,playing:Boolean,pick:()->Unit,toggle:()->Unit) {
     Column(Modifier.fillMaxSize().padding(18.dp),horizontalAlignment=Alignment.CenterHorizontally,verticalArrangement=Arrangement.Center) {
@@ -278,3 +414,4 @@ private fun greeting():String { val h=java.util.Calendar.getInstance().get(java.
 private fun readTasks(raw:String):List<TaskItem> = try { val a=JSONArray(raw);(0 until a.length()).map{val o=a.getJSONObject(it);TaskItem(o.getLong("id"),o.getString("title"),o.optBoolean("done"))} }catch(_:Exception){emptyList()}
 private fun readNotes(raw:String):List<NoteItem> = try { val a=JSONArray(raw);(0 until a.length()).map{val o=a.getJSONObject(it);NoteItem(o.getLong("id"),o.getString("title"),o.optString("body"))} }catch(_:Exception){emptyList()}
 private fun readHabits(raw:String):List<HabitItem> = try { val a=JSONArray(raw);(0 until a.length()).map{val o=a.getJSONObject(it);HabitItem(o.getLong("id"),o.getString("title"),o.optBoolean("completed"))} }catch(_:Exception){emptyList()}
+private fun readEvents(raw:String):List<EventItem> = try { val a=JSONArray(raw);(0 until a.length()).map{val o=a.getJSONObject(it);EventItem(o.getLong("id"),o.getString("title"),o.getLong("timeMillis"),o.optString("notes"))} }catch(_:Exception){emptyList()}
