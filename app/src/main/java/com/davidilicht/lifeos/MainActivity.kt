@@ -75,6 +75,27 @@ private fun LifeOsApp() {
         notes = list
         prefs.edit().putString("notes", JSONArray().apply { list.forEach { put(JSONObject().put("id",it.id).put("title",it.title).put("body",it.body)) } }.toString()).apply()
     }
+    val exportBackup = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri ->
+        if (uri != null) try {
+            val data = JSONObject().put("version", 1)
+                .put("tasks", JSONArray().apply { tasks.forEach { put(JSONObject().put("id",it.id).put("title",it.title).put("done",it.done)) } })
+                .put("notes", JSONArray().apply { notes.forEach { put(JSONObject().put("id",it.id).put("title",it.title).put("body",it.body)) } })
+                .put("habits", JSONArray().apply { habits.forEach { put(JSONObject().put("id",it.id).put("title",it.title).put("completed",it.completed)) } })
+            context.contentResolver.openOutputStream(uri)?.use { it.write(data.toString(2).toByteArray(Charsets.UTF_8)) }
+            android.widget.Toast.makeText(context,"הגיבוי נשמר",android.widget.Toast.LENGTH_SHORT).show()
+        } catch (_: Exception) { android.widget.Toast.makeText(context,"שמירת הגיבוי נכשלה",android.widget.Toast.LENGTH_SHORT).show() }
+    }
+    val importBackup = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) try {
+            val raw = context.contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() } ?: error("empty")
+            val data = JSONObject(raw)
+            storeTasks(readTasks(data.optJSONArray("tasks")?.toString() ?: "[]"))
+            storeNotes(readNotes(data.optJSONArray("notes")?.toString() ?: "[]"))
+            storeHabits(readHabits(data.optJSONArray("habits")?.toString() ?: "[]"))
+            android.widget.Toast.makeText(context,"הגיבוי שוחזר בהצלחה",android.widget.Toast.LENGTH_SHORT).show()
+        } catch (_: Exception) { android.widget.Toast.makeText(context,"קובץ הגיבוי אינו תקין",android.widget.Toast.LENGTH_SHORT).show() }
+    }
+    var confirmImport by remember { mutableStateOf(false) }
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
         if (uri != null) {
             song = uri.lastPathSegment?.substringAfterLast(':') ?: "קובץ שמע"
@@ -109,7 +130,7 @@ private fun LifeOsApp() {
                         "משימות" -> TasksScreen(tasks,{taskDialog=true},{t->storeTasks(tasks.map{if(it.id==t.id)t.copy(done=!t.done)else it})},{t->storeTasks(tasks.filterNot{it.id==t.id})})
                         "פתקים" -> NotesScreen(notes,{noteDialog=true},{n->storeNotes(notes.filterNot{it.id==n.id})},{n->editingNote=n})
                         "הרגלים" -> HabitsScreen(habits,{habitDialog=true},{h->storeHabits(habits.map{if(it.id==h.id)it.copy(completed=!it.completed)else it})},{h->storeHabits(habits.filterNot{it.id==h.id})})
-                        "עוד" -> MoreScreen({page="יומן"},{page="מוזיקה"})
+                        "עוד" -> MoreScreen({page="יומן"},{page="מוזיקה"},{exportBackup.launch("life-os-backup.json")},{confirmImport=true})
                         "יומן" -> CalendarScreen(tasks)
                         else -> MusicScreen(song,status,playing,{picker.launch(arrayOf("audio/*"))},{
                             val p=player
@@ -122,6 +143,7 @@ private fun LifeOsApp() {
         if(taskDialog) EntryDialog("משימה חדשה","מה צריך לעשות?",false,{taskDialog=false}) { title,_ -> storeTasks(tasks+TaskItem(System.currentTimeMillis(),title));taskDialog=false }
         if(noteDialog) EntryDialog("פתק חדש","כותרת הפתק",true,{noteDialog=false}) { title,body -> storeNotes(notes+NoteItem(System.currentTimeMillis(),title,body));noteDialog=false }
         if(habitDialog) EntryDialog("הרגל חדש","לדוגמה: הליכה או לימוד",false,{habitDialog=false}) { title,_ -> storeHabits(habits+HabitItem(System.currentTimeMillis(),title));habitDialog=false }
+        if(confirmImport) AlertDialog(onDismissRequest={confirmImport=false},title={Text("שחזור גיבוי")},text={Text("השחזור יחליף את המשימות, הפתקים וההרגלים הקיימים. להמשיך?")},confirmButton={TextButton(onClick={confirmImport=false;importBackup.launch(arrayOf("application/json"))}){Text("בחירת קובץ")}},dismissButton={TextButton(onClick={confirmImport=false}){Text("ביטול")}})
         if(editingNote!=null) NoteEditDialog(editingNote!!,{editingNote=null}) { title,body -> val oldNote=editingNote!!;storeNotes(notes.map{if(it.id==oldNote.id)oldNote.copy(title=title,body=body)else it});editingNote=null }
     }
 }
@@ -154,7 +176,7 @@ private fun LifeOsApp() {
     val shown=tasks.filter { it.title.contains(query,true) && when(filter) { "פתוחות" -> !it.done; "הושלמו" -> it.done; else -> true } }.sortedBy { it.done }
     Column(Modifier.fillMaxSize().padding(horizontal=15.dp)) {
         Row(Modifier.fillMaxWidth().padding(vertical=10.dp),horizontalArrangement=Arrangement.SpaceBetween,verticalAlignment=Alignment.CenterVertically) {
-            Text("\${tasks.count{!it.done}} משימות לביצוע",color=Muted,fontSize=13.sp)
+            Text("${tasks.count{!it.done}} משימות לביצוע",color=Muted,fontSize=13.sp)
             Button(onClick=add,shape=RoundedCornerShape(12.dp)){Text("+ הוסף")}
         }
         OutlinedTextField(query,{query=it},Modifier.fillMaxWidth(),singleLine=true,placeholder={Text("חיפוש משימה…")},shape=RoundedCornerShape(13.dp))
@@ -178,7 +200,7 @@ private fun LifeOsApp() {
     val shown=notes.filter { it.title.contains(query,true)||it.body.contains(query,true) }.reversed()
     Column(Modifier.fillMaxSize().padding(horizontal=15.dp)) {
         Row(Modifier.fillMaxWidth().padding(vertical=10.dp),horizontalArrangement=Arrangement.SpaceBetween,verticalAlignment=Alignment.CenterVertically) {
-            Text("\${notes.size} פתקים שמורים",color=Muted,fontSize=13.sp)
+            Text("${notes.size} פתקים שמורים",color=Muted,fontSize=13.sp)
             Button(onClick=add,shape=RoundedCornerShape(12.dp)){Text("+ פתק חדש")}
         }
         OutlinedTextField(query,{query=it},Modifier.fillMaxWidth(),singleLine=true,placeholder={Text("חיפוש בפתקים…")},shape=RoundedCornerShape(13.dp))
@@ -211,7 +233,18 @@ private fun LifeOsApp() {
     val done=habits.count{it.completed}
     Column(Modifier.fillMaxSize().padding(16.dp)) { Text("ההרגלים שלי",fontSize=22.sp,fontWeight=FontWeight.Bold); Text("התקדמות יומית: "+done+" מתוך "+habits.size,color=Muted,fontSize=12.sp); LinearProgressIndicator(progress={if(habits.isEmpty())0f else done.toFloat()/habits.size},Modifier.fillMaxWidth().padding(vertical=10.dp),color=OrangeDark); Button(onClick=add,Modifier.fillMaxWidth()){Text("+ הוסף הרגל")}; if(habits.isEmpty()) Empty("עוד אין הרגלים","הוסף הרגל קטן שתרצה לעקוב אחריו."); else LazyColumn(verticalArrangement=Arrangement.spacedBy(8.dp)){items(habits,key={it.id}){h->Row(Modifier.fillMaxWidth().background(Color.White,RoundedCornerShape(14.dp)).padding(10.dp),verticalAlignment=Alignment.CenterVertically){Checkbox(h.completed,{toggle(h)},colors=CheckboxDefaults.colors(checkedColor=OrangeDark));Text(h.title,Modifier.weight(1f));Text("×",Modifier.clickable{delete(h)}.padding(8.dp),color=Muted)}}} }
 }
-@Composable private fun MoreScreen(calendar:()->Unit,music:()->Unit){Column(Modifier.fillMaxSize().padding(18.dp),verticalArrangement=Arrangement.spacedBy(12.dp)){Text("כלים נוספים",fontSize=22.sp,fontWeight=FontWeight.Bold);Tile("יומן יומי","משימות היום","▦",Modifier.fillMaxWidth(),calendar);Tile("נגן מוזיקה","קובצי שמע מהמכשיר","♫",Modifier.fillMaxWidth(),music);Text("הנתונים נשמרים מקומית במכשיר.",fontSize=12.sp,color=Muted)}}
+@Composable private fun MoreScreen(calendar:()->Unit,music:()->Unit,export:()->Unit,import:()->Unit) {
+    Column(Modifier.fillMaxSize().padding(18.dp),verticalArrangement=Arrangement.spacedBy(12.dp)) {
+        Text("כלים נוספים",fontSize=22.sp,fontWeight=FontWeight.Bold)
+        Tile("יומן יומי","משימות היום","▦",Modifier.fillMaxWidth(),calendar)
+        Tile("נגן מוזיקה","קובצי שמע מהמכשיר","♫",Modifier.fillMaxWidth(),music)
+        Divider(color=Color(0xFFFFE8D7))
+        Text("גיבוי ונתונים",fontSize=17.sp,fontWeight=FontWeight.Bold)
+        OutlinedButton(onClick=export,modifier=Modifier.fillMaxWidth()){Text("ייצוא גיבוי לקובץ")}
+        OutlinedButton(onClick=import,modifier=Modifier.fillMaxWidth()){Text("שחזור מקובץ גיבוי")}
+        Text("השחזור מחליף את הנתונים הקיימים. הגיבוי נשמר כקובץ JSON שאפשר להעביר למכשיר אחר.",fontSize=11.sp,color=Muted)
+    }
+}
 
 @Composable private fun CalendarScreen(tasks:List<TaskItem>) {
     val date=remember{SimpleDateFormat("EEEE, d בMMMM",Locale("he","IL")).format(Date())}
